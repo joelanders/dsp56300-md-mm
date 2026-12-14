@@ -325,8 +325,59 @@ namespace dsp56k
 			m_asm.and_(d, mask.get());
 		}
 
-		ccr_dirty(ab, d, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z | CCR_V));
+		if(isArithmeticSaturationMode())
+			alu_saturate(ab, d, true, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z));
+		else
+			ccr_dirty(ab, d, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z | CCR_V));
 		m_dspRegs.mask56(d);
+	}
+
+	void JitOps::alu_limitArithmetic(const JitReg64& _alu, const JitRegGP& _saturated, const bool _rounded)
+	{
+		// Left aligned, the accumulator's bits 55, 48 and 47 (EXT[7], EXT[0], MSP[23]) are host bits 63, 56 and 55.
+		// Bit 63 of (x ^ x << 7) is EXT[7] ^ EXT[0], of (x ^ x << 8) it is EXT[7] ^ MSP[23].
+		const RegScratch t(m_block);
+		m_asm.mov(r64(_saturated), _alu);
+		m_asm.shl(r64(_saturated), asmjit::Imm(7));
+		m_asm.xor_(r64(_saturated), _alu);
+		m_asm.mov(t, _alu);
+		m_asm.shl(t, asmjit::Imm(8));
+		m_asm.xor_(t, _alu);
+		m_asm.or_(r64(_saturated), t.get());
+		m_asm.shr(r64(_saturated), asmjit::Imm(63));
+
+		// Building the limit takes two registers, and callers may already hold most of the pool, so it is done out of
+		// line where _saturated (known to be 1 there) can serve as the second one
+		const auto limit = m_asm.newLabel();
+		const auto done = m_asm.newLabel();
+
+		m_asm.jnz(limit);
+		m_asm.bind(done);
+
+		m_block.addColdCode([a = &m_asm, alu = _alu, s = r64(_saturated), sign = r64(t.get()), _rounded, limit, done]()
+		{
+			a->bind(limit);
+
+			// sign = 0 / -1; s = ~sign >> 9 = $007F... for a positive result, 0 for a negative one
+			a->mov(sign, alu);
+			a->sar(sign, asmjit::Imm(63));
+			a->mov(s, sign);
+			a->not_(s);
+			a->shr(s, asmjit::Imm(9));
+
+			// clear the low byte (rounded: the low word of the 56-bit value too) of the positive limit
+			const auto low = _rounded ? 32 : 8;
+			a->shr(s, asmjit::Imm(low));
+			a->shl(s, asmjit::Imm(low));
+
+			// $FF80... for a negative one
+			a->shl(sign, asmjit::Imm(55));
+			a->or_(s, sign);
+			a->mov(alu, s);
+
+			a->mov(s, asmjit::Imm(1));
+			a->jmp(done);
+		});
 	}
 
 	void JitOps::alu_insert(TWord ab, const DspValue& _src, DspValue& _widthOffset)

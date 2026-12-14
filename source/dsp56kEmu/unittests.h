@@ -165,6 +165,7 @@ namespace  dsp56k
 		void macsu_unsigned();
 		void mpyMacSignedUnsigned();
 		void macr_rounded();
+		void arithmeticSaturationMode();
 		void rnd_scalingModes();
 		void limit_transfer_test();
 		void max_ccr();

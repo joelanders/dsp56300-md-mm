@@ -765,18 +765,11 @@ namespace dsp56k
 				sr_set(CCR_L);
 		}
 
-		// value needs to fit into 48 (arithmetic saturation mode) or 56 bits
+		// value needs to fit into 56 bits. Arithmetic saturation mode (SR SM) is not handled here: the instructions it
+		// applies to call saturateArithmetic() and set V themselves when it limits the result.
 		void sr_v_update( const int64_t& _notLimitedResult, TReg56& _result )
 		{
-			if( sr_test_noCache(SR_SM) )
-			{
-				const unsigned int test=static_cast<unsigned int>(_result.var>>(47 + g_aluShift))&0x13;
-				if (!(test ^ 0x13) || !(test)) sr_set(CCR_V);
-			}
-			else
-			{
-				sr_toggle( CCR_V, ((_notLimitedResult>>(48 + g_aluShift))^(_result.var>>(48 + g_aluShift)))&255);
-			}
+			sr_toggle( CCR_V, ((_notLimitedResult>>(48 + g_aluShift))^(_result.var>>(48 + g_aluShift)))&255);
 		}
 
 		void setSR(const TReg24& _sr)
@@ -965,25 +958,29 @@ namespace dsp56k
 			limit_transfer( reinterpret_cast<int&>(_dst), _src );
 		}
 
-		void limit_arithmeticSaturation( TReg56& _dst )
+		// Arithmetic saturation mode (SR SM), DSP56300 Family Manual 3.2.3, Table 3-1. With SM set, a result whose
+		// EXT[7], EXT[0] and MSP[23] (bits 55, 48 and 47) are not all equal no longer fits 48 bits and is replaced by
+		// $00 7FFFFF FFFFFF (EXT[7] clear) or $FF 800000 000000 (EXT[7] set). After rounding (MPYR, MACR, RND) the
+		// positive limit is $00 7FFFFF 000000. Only signed arithmetic saturates: the su/uu multiplies do not.
+		// Returns true if the value was limited; the caller sets V (and so L) in that case.
+		bool saturateArithmetic( TReg56& _dst, const bool _rounded )
 		{
 			if( !sr_test_noCache(SR_SM) )
-				return;
+				return false;
 
-			const auto v = (bitvalue( _dst, 55 + g_aluShift ).bit << 2) | (bitvalue( _dst, 48 + g_aluShift ).bit << 1) | bitvalue(_dst, 47 + g_aluShift).bit;
+			const auto ext7 = (_dst.var >> (55 + g_aluShift)) & 1;
+			const auto ext0 = (_dst.var >> (48 + g_aluShift)) & 1;
+			const auto msp23 = (_dst.var >> (47 + g_aluShift)) & 1;
 
-			switch( v )
-			{
-			case 0:
-			case 7:	/* do nothing */								break;
-			case 1:
-			case 2:
-			case 3:	_dst.var = 0x007fffffffffffll << g_aluShift;	sr_set(CCR_V);	break;
-			case 4:
-			case 5:
-			case 6: _dst.var = static_cast<TReg56::MyType>(0xff800000000000ull << g_aluShift);	sr_set(CCR_V);	break;
-			default: assert( 0 && "impossible" );
-			}
+			if( ext7 == ext0 && ext0 == msp23 )
+				return false;
+
+			if( ext7 )
+				_dst.var = static_cast<TReg56::MyType>(0xff800000000000ull << g_aluShift);
+			else
+				_dst.var = static_cast<TReg56::MyType>((_rounded ? 0x007fffff000000ull : 0x007fffffffffffull) << g_aluShift);
+
+			return true;
 		}
 
 		TReg8	ccr				() const							{ return byte0(getSR()); }
@@ -1254,10 +1251,10 @@ namespace dsp56k
 		void	alu_clr				(bool ab);
 		
 		TWord	alu_bclr			( TWord _bit, TWord _val );
-		void	alu_mpy				( bool ab, const TReg24& _s1, const TReg24& _s2, bool _negate, bool _accumulate );
+		void	alu_mpy				( bool ab, const TReg24& _s1, const TReg24& _s2, bool _negate, bool _accumulate, bool _saturate );
 		void	alu_mpysuuu			( bool ab, TReg24 _s1, TReg24 _s2, bool _negate, bool _accumulate, bool _suuu );
 		void	alu_dmac			( bool ab, TReg24 _s1, TReg24 _s2, bool _negate, bool srcUnsigned, bool dstUnsigned );
-		void	alu_mac				( bool ab, TReg24 _s1, TReg24 _s2, bool _negate, bool _uu );
+		void	alu_mac				( bool ab, TReg24 _s1, TReg24 _s2, bool _negate, bool _uu, bool _saturate );
 
 		void	alu_rnd				( bool _ab );
 

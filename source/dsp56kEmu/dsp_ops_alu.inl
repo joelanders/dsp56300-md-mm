@@ -419,7 +419,8 @@ namespace dsp56k
 	// _____________________________________________________________________________
 	// alu_mpy
 	//
-	void DSP::alu_mpy( bool ab, const TReg24& _s1, const TReg24& _s2, bool _negate, bool _accumulate )
+	// _saturate: apply arithmetic saturation mode to the result. False when rounding follows, which saturates instead.
+	void DSP::alu_mpy( bool ab, const TReg24& _s1, const TReg24& _s2, bool _negate, bool _accumulate, const bool _saturate )
 	{
 	//	assert( sr_test(SR_S0) == 0 && sr_test(SR_S1) == 0 );
 
@@ -443,9 +444,14 @@ namespace dsp56k
 		d.var = res;
 		aluMask(d);
 
+		const bool saturated = _saturate && saturateArithmetic(d, false);
+
 		// Update SR
 		sr_z_update(d);
-		sr_v_update(res,d);
+		if( saturated )
+			sr_set(CCR_V);
+		else
+			sr_v_update(res,d);
 
 		sr_l_update_by_v();
 
@@ -539,7 +545,9 @@ namespace dsp56k
 	// _____________________________________________________________________________
 	// alu_mac
 	//
-	void DSP::alu_mac( bool ab, TReg24 _s1, TReg24 _s2, bool _negate, bool _uu )
+	// _saturate: apply arithmetic saturation mode to the result (the signed shift-operand MAC; never su/uu, and not
+	// when rounding follows, which saturates instead)
+	void DSP::alu_mac( bool ab, TReg24 _s1, TReg24 _s2, bool _negate, bool _uu, const bool _saturate )
 	{
 		assert( sr_test(SR_S0) == 0 && sr_test(SR_S1) == 0 );
 
@@ -567,9 +575,14 @@ namespace dsp56k
 
 		aluMask(d);
 
+		const bool saturated = _saturate && saturateArithmetic(d, false);
+
 		// Update SR
 		sr_z_update( d );
-		sr_v_update(res,d);
+		if( saturated )
+			sr_set(CCR_V);
+		else
+			sr_v_update(res,d);
 
 		sr_l_update_by_v();
 		setCCRDirty(ab, d, CCR_E | CCR_U | CCR_N);
@@ -603,8 +616,14 @@ namespace dsp56k
 
 		aluMask(_alu);
 
+		// MPYR, MACR and RND saturate after rounding
+		const bool saturated = saturateArithmetic(_alu, true);
+
 		sr_z_update(_alu);
-		sr_v_update(res, _alu);
+		if( saturated )
+			sr_set(CCR_V);
+		else
+			sr_v_update(res, _alu);
 
 		sr_l_update_by_v();
 		setCCRDirty(ab, _alu, CCR_E | CCR_U | CCR_N);
@@ -622,7 +641,7 @@ namespace dsp56k
 
 		decode_QQQ_read(s1, s2, qqq);
 
-		alu_mpy(ab, s1, s2, negative, mulAcc);
+		alu_mpy(ab, s1, s2, negative, mulAcc, !round);
 
 		if(round)
 		{
@@ -1176,7 +1195,7 @@ namespace dsp56k
 		const TReg24 s1 = decode_QQ_read( qq );
 		const TReg24 s2( decode_sssss(sssss) );
 
-		alu_mac( ab, s1, s2, negate, false );		
+		alu_mac( ab, s1, s2, negate, false, true );
 	}
 	template <Instruction Inst> void DSP::alu_mpyImmediate(const TWord op, const bool _accumulate, const bool _round)
 	{
@@ -1187,7 +1206,7 @@ namespace dsp56k
 		const TReg24 s		= TReg24(immediateDataExt<Inst>());
 		const TReg24 reg	= decode_qq_read(qq);
 
-		alu_mpy( ab, reg, s, negate, _accumulate );
+		alu_mpy( ab, reg, s, negate, _accumulate, !_round );
 
 		if(_round)
 			alu_rnd( ab );
@@ -1206,7 +1225,7 @@ namespace dsp56k
 		TReg24 s1, s2;
 		decode_QQQQ_read( s1, s2, qqqq );
 
-		alu_mac( ab, s1, s2, negate, uu );
+		alu_mac( ab, s1, s2, negate, uu, false );
 	}
 	inline void DSP::op_Macr_S1S2(const TWord op)
 	{
@@ -1222,7 +1241,7 @@ namespace dsp56k
 		const TReg24 s1 = decode_QQ_read( qq );
 		const TReg24 s2( decode_sssss(sssss) );
 
-		alu_mac( ab, s1, s2, negate, false );
+		alu_mac( ab, s1, s2, negate, false, false );
 		alu_rnd( ab );
 	}
 	inline void DSP::op_Macri_xxxx(const TWord op)
@@ -1316,7 +1335,7 @@ namespace dsp56k
 		const TReg24 s1 = decode_QQ_read(QQ);
 		const TReg24 s2 = TReg24( decode_sssss(sssss) );
 
-		alu_mpy( ab, s1, s2, negate, false );
+		alu_mpy( ab, s1, s2, negate, false, true );
 	}
 	inline void DSP::op_Mpy_su(const TWord op)
 	{
@@ -1348,7 +1367,7 @@ namespace dsp56k
 		const TReg24 s1 = decode_QQ_read(QQ);
 		const TReg24 s2 = TReg24( decode_sssss(sssss) );
 
-		alu_mpy( ab, s1, s2, negate, false );
+		alu_mpy( ab, s1, s2, negate, false, false );
 		alu_rnd( ab );
 	}
 	inline void DSP::op_Mpyri(const TWord op)

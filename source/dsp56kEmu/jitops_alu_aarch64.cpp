@@ -300,8 +300,36 @@ namespace dsp56k
 			m_asm.bic(d, d, mask.get());
 		}
 
-		ccr_dirty(ab, d, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z | CCR_V));
+		if(isArithmeticSaturationMode())
+		{
+			rounder.release();
+			alu_saturate(ab, d, true, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z));
+		}
+		else
+		{
+			ccr_dirty(ab, d, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z | CCR_V));
+		}
 		m_dspRegs.mask56(d);
+	}
+
+	void JitOps::alu_limitArithmetic(const JitReg64& _alu, const JitRegGP& _saturated, const bool _rounded)
+	{
+		// Left aligned, the accumulator's bits 55, 48 and 47 (EXT[7], EXT[0], MSP[23]) are host bits 63, 56 and 55.
+		// Bit 63 of (x ^ x << 7) is EXT[7] ^ EXT[0], of (x ^ x << 8) it is EXT[7] ^ MSP[23].
+		const RegScratch t(m_block);
+		m_asm.eor(r64(_saturated), _alu, _alu, asmjit::arm::lsl(7));
+		m_asm.eor(t, _alu, _alu, asmjit::arm::lsl(8));
+		m_asm.orr(r64(_saturated), r64(_saturated), t.get());
+		m_asm.lsr(r64(_saturated), r64(_saturated), asmjit::Imm(63));
+
+		// limit by sign: 0 / -1 ^ $007FFFFFFFFFFFFF gives $007F.. / $FF80..; the low byte (and, rounded, the low
+		// word of the 56-bit value) is cleared: $00 7FFFFF FFFFFF or $00 7FFFFF 000000, and $FF 800000 000000
+		m_asm.asr(t, _alu, asmjit::Imm(63));
+		m_asm.eor(t, t, asmjit::Imm(0x007fffffffffffffull));
+		m_asm.and_(t, t, asmjit::Imm(_rounded ? 0xffffffff00000000ull : 0xffffffffffffff00ull));
+
+		m_asm.cmp(r64(_saturated), asmjit::Imm(0));
+		m_asm.csel(_alu, t.get(), _alu, asmjit::arm::CondCode::kNE);
 	}
 
 

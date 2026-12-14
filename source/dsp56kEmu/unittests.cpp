@@ -218,6 +218,7 @@ namespace dsp56k
 		macsu_unsigned();
 		mpyMacSignedUnsigned();
 		macr_rounded();
+		arithmeticSaturationMode();
 		rnd_scalingModes();
 		limit_transfer_test();
 		max_ccr();
@@ -7475,6 +7476,124 @@ namespace dsp56k
 			check("macr y1,y0,a", true , 0x000020, 0x000020, seed);	// tiny product: rounding dominates
 			check("macr y1,y0,a", true , 0x7fffff, 0x7fffff, seed);
 		}
+	}
+
+	void UnitTests::arithmeticSaturationMode()
+	{
+		// SR SM, DSP56300 Family Manual 3.2.3, Table 3-1. A result whose bits 55, 48 and 47 differ is limited to
+		// $00 7FFFFF FFFFFF or $FF 800000 000000 and sets V and L; after rounding the positive limit is $00 7FFFFF 000000;
+		// su/uu multiplies are not limited. Values and CCRs marked "silicon" are from an MCPX DSP56300 (difftest corpus
+		// cases srm_sm_mac, srm_sm_rnd, srm_sm_unsigned and srm_sm_scaled_rndclamp), the others follow Table 3-1.
+		// The Monomachine firmware runs its oscillators with SM set.
+		auto check = [&](const char* _op, const TWord _sr, const TWord _x0, const TWord _y0, const uint64_t _seed,
+			const uint64_t _expected, const TWord _expectedCCR)
+		{
+			runTest([&]()
+			{
+				dsp.x0(_x0);
+				dsp.y0(_y0);
+				dsp.setALU(false, TReg56(static_cast<TReg56::MyType>(_seed)));
+				dsp.setSR(_sr);
+				emit(_op);
+			}, [&]()
+			{
+				const auto a = static_cast<uint64_t>(dsp.aluA().var);
+				const auto ccr = dsp.getSR().var & 0xff;
+				if(a != _expected || ccr != _expectedCCR)
+					LOG(_op << " sr " << HEX(_sr) << ": a=" << std::setw(14) << a << " ccr=" << HEXN(ccr, 2) << ", expected a=" << std::setw(14) << _expected << " ccr=" << HEXN(_expectedCCR, 2));
+				verify(a == _expected);
+				verify(ccr == _expectedCCR);
+			});
+		};
+
+		// The signed multiplies take y0,x0 and y1,x1, not x0,y0 / x1,y1: the assembler encodes those as mpysu/macsu.
+		constexpr TWord sm = SR_SM;
+		constexpr TWord vl = CCR_V | CCR_L;
+
+		// silicon: $00 7F0000 000000 + 1.0 leaves the 48-bit range
+		check("mac y0,x0,a"  , sm, 0x800000, 0x800000, 0x007f0000000000, 0x007fffffffffff, vl);
+		check("mac y0,x0,a"  , 0 , 0x800000, 0x800000, 0x007f0000000000, 0x00ff0000000000, CCR_E | CCR_U);
+		check("mac -y0,x0,a" , sm, 0x800000, 0x800000, 0xff810000000000, 0xff800000000000, vl | CCR_N);
+		check("mac y0,x0,a"  , sm, 0x400000, 0x400000, 0x00100000000000, 0x00300000000000, CCR_U);	// in range: unchanged
+
+		// -1.0 * -1.0 = +1.0 does not fit 48 bits
+		check("mpy y0,x0,a"  , sm, 0x800000, 0x800000, 0                , 0x007fffffffffff, vl);
+		check("mpy y0,x0,a"  , 0 , 0x800000, 0x800000, 0                , 0x00800000000000, CCR_E);
+		check("mpy -y0,x0,a" , sm, 0x800000, 0x800000, 0                , 0xff800000000000, CCR_N);	// -1.0 fits
+
+		// immediate and shift operand forms
+		check("mpyi #>$800000,x0,a", sm, 0x800000, 0, 0                 , 0x007fffffffffff, vl);
+		check("maci #>$400000,x0,a", sm, 0x7fffff, 0, 0x007f0000000000  , 0x007fffffffffff, vl);
+		check("mac x0,#1,a"  , sm, 0x7fffff, 0       , 0x007f0000000000 , 0x007fffffffffff, vl);
+		check("mac -x0,#1,a" , sm, 0x7fffff, 0       , 0xff810000000000 , 0xff800000000000, vl | CCR_N);
+
+		// rounding forms limit the positive side to $00 7FFFFF 000000 (silicon for macr and rnd)
+		check("macr y0,x0,a" , sm, 0x800000, 0x800000, 0x00810000000000, 0x007fffff000000, vl);
+		check("mpyr y0,x0,a" , sm, 0x800000, 0x800000, 0                , 0x007fffff000000, vl);
+		check("macr x0,#1,a" , sm, 0x7fffff, 0       , 0x007f0000000000 , 0x007fffff000000, vl);
+		check("mpyri #>$800000,x0,a", sm, 0x800000, 0, 0                , 0x007fffff000000, vl);
+		check("rnd a"        , sm, 0       , 0       , 0x007fffff800000 , 0x007fffff000000, vl);
+		check("rnd a"        , 0 , 0       , 0       , 0x007fffff800000 , 0x00800000000000, CCR_E);
+		check("macr -y0,x0,a", sm, 0x800000, 0x800000, 0xff810000000000, 0xff800000000000, vl | CCR_N);
+
+		// silicon: the limit does not move with the scaling modes, while the CCR does
+		check("rnd a"        , sm | SR_S0, 0, 0      , 0x007fffffffffff , 0x007fffff000000, vl | CCR_U);
+		check("rnd a"        , sm | SR_S1, 0, 0      , 0x007fffffffffff , 0x007fffff000000, vl | CCR_E | CCR_U);
+
+		// silicon: su/uu multiplies are not limited
+		check("macuu x0,y0,a", sm, 0x800000, 0x800000, 0x007f0000000000, 0x00ff0000000000, CCR_E | CCR_U);
+		check("mpyuu x0,y0,a", sm, 0x800000, 0x800000, 0                , 0x00800000000000, CCR_E);
+		check("macsu x0,y0,a", sm, 0x800000, 0x800000, 0x007f0000000000, 0xffff0000000000, CCR_N | CCR_U);
+
+		// Two instructions: the first one limits, the second does not. V follows the second one, L stays set
+		// (silicon case sm_chain_deferred_l has this shape with ADD).
+		runTest([&]()
+		{
+			dsp.x0(0x800000);
+			dsp.y0(0x800000);
+			dsp.x1(0x100000);
+			dsp.y1(0x100000);
+			dsp.setALU(false, TReg56(static_cast<TReg56::MyType>(0x007f0000000000)));
+			dsp.setALU(true , TReg56(static_cast<TReg56::MyType>(0)));
+			dsp.setSR(sm);
+			emit("mac y0,x0,a");
+			emit("mac y1,x1,b");
+		}, [&]()
+		{
+			verify(dsp.aluA().var == 0x007fffffffffff);
+			verify(dsp.aluB().var == 0x00020000000000);
+			verify((dsp.getSR().var & 0xff) == (CCR_L | CCR_U));
+		});
+
+		// One step of the Monomachine oscillator loop (both DSPs, P:$1476A8), parallel moves included: the first MAC
+		// limits b, the moves store the limited old accumulators
+		runTest([&]()
+		{
+			dsp.x0(0x000930);
+			dsp.x1(0xffed52);
+			dsp.y0(0);
+			dsp.y1(0);
+			dsp.setALU(false, TReg56(static_cast<TReg56::MyType>(0xffffed52000000)));
+			dsp.setALU(true , TReg56(static_cast<TReg56::MyType>(0x007fffff000000)));
+			dsp.regs().r[0].var = 0x10;
+			dsp.regs().r[4].var = 0x20;
+			dsp.memory().set(MemArea_X, 0x10, 0);
+			dsp.memory().set(MemArea_Y, 0x20, 0);
+			dsp.setSR(sm);
+			emit(0x1e18ae);	// mac -x1,x0,b  b,x:(r0)+  b,y0
+			emit(0x165cd2);	// mac y0,x0,a   a,x1       a,y:(r4)+
+		}, [&]()
+		{
+			verify(dsp.aluB().var == 0x007fffffffffff);
+			verify(dsp.aluA().var == 0xfffff681ffeda0);
+			verify(dsp.memory().get(MemArea_X, 0x10) == 0x7fffff);
+			verify(dsp.memory().get(MemArea_Y, 0x20) == 0xffed52);
+			verify(dsp.regs().y.var == 0x7fffff);			// y1:y0
+			verify((dsp.regs().x.var >> 24) == 0xffed52);	// x1
+			verify(dsp.regs().r[0].var == 0x11);
+			verify(dsp.regs().r[4].var == 0x21);
+			verify((dsp.getSR().var & 0xff) == (CCR_L | CCR_U | CCR_N));
+		});
 	}
 
 	void UnitTests::mpy_su()
