@@ -647,6 +647,15 @@ namespace dsp56k
 		void alu_or(TWord ab, DspValue& _v);
 		void alu_rnd(TWord ab);
 		void alu_rnd(TWord ab, const JitReg64& d, bool _needsSignextend = true);
+
+		// Arithmetic saturation mode (SR SM). Blocks are compiled per DSP mode, so this is decided at compile time and
+		// code for blocks without SM is unchanged. Without a mode (only possible outside the product) SM is ignored.
+		bool isArithmeticSaturationMode() const;
+		// Applies Table 3-1 to _alu, then marks _dirtyBits dirty from the limited value and writes V (and the sticky L)
+		// from whether it limited. _dirtyBits must not contain V. Call only if isArithmeticSaturationMode().
+		void alu_saturate(TWord _ab, const JitReg64& _alu, bool _rounded, CCRMask _dirtyBits);
+		// Architecture part of alu_saturate: limits _alu and leaves 1 in _saturated if it did, else 0
+		void alu_limitArithmetic(const JitReg64& _alu, const JitRegGP& _saturated, bool _rounded);
 		void alu_insert(TWord ab, const DspValue& _src, DspValue& _widthOffset);
 		void decodeBitfieldControl(const DspValue& _control, const JitRegGP& _width, const JitRegGP& _offset);
 		

@@ -728,6 +728,13 @@ namespace dsp56k
 		{
 			const bool canOverflow = !_s1Unsigned || !_s2Unsigned;
 
+			// signed multiplies saturate in arithmetic saturation mode, su/uu do not
+			if (!_s1Unsigned && !_s2Unsigned && isArithmeticSaturationMode())
+			{
+				alu_saturate(ab, d, false, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z));
+				return;
+			}
+
 			const auto vBit = canOverflow ? CCR_V : 0;
 
 			ccr_dirty(ab, d, static_cast<CCRMask>(CCR_E | CCR_N | CCR_U | CCR_Z | vBit));
@@ -798,6 +805,29 @@ namespace dsp56k
 	{
 		AluRef d(m_block, ab);
 		alu_rnd(ab, d.get());
+	}
+
+	bool JitOps::isArithmeticSaturationMode() const
+	{
+		const auto* mode = m_block.getMode();
+		return mode && mode->testSR(SRB_SM);
+	}
+
+	void JitOps::alu_saturate(const TWord _ab, const JitReg64& _alu, const bool _rounded, const CCRMask _dirtyBits)
+	{
+		static_assert(g_leftAlignedAlu, "alu_limitArithmetic expects left-aligned accumulators");
+		assert((_dirtyBits & CCR_V) == 0);
+
+		const RegGP saturated(m_block);
+		alu_limitArithmetic(_alu, saturated, _rounded);
+
+		// Z, N, E and U follow the stored, limited value. This also settles a V an earlier instruction left pending
+		// (from its own value, before this one replaces it), so the sticky L it feeds survives the V written below.
+		ccr_dirty(_ab, _alu, _dirtyBits);
+
+		// V is set exactly when the result was limited, and L with it. A result that overflowed 56 bits is always
+		// limited: the wrap leaves EXT[7] and EXT[0] different.
+		ccr_vl_update(saturated);
 	}
 
 	void JitOps::op_Bchg_ea(TWord op) { bitmod_ea<Bclr_ea>(op, &JitOps::alu_bchg); }
